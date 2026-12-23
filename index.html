@@ -10,6 +10,7 @@ canvas{width:100%;image-rendering:pixelated;border:1px solid #444}
 <h2>Berkshire na panelu</h2>
 <input id="key" placeholder="API klíč z finnhub.io">
 <button id="go">Připojit panel</button>
+<button id="wipe">Smazat paměť panelu</button>
 <canvas id="c" width="64" height="16"></canvas>
 <p id="s">Nepřipojeno</p>
 <script>
@@ -85,6 +86,10 @@ async function connect(){
   await sleep(300);
   await write([4,0,5,128]);
   await sleep(300);
+  await write([5,0,7,1,1]);   // zapnout obrazovku
+  await sleep(300);
+  await write([5,0,4,1,1]);   // obrázkový (DIY) režim
+  await sleep(300);
 }
 async function send(){
   const p=png();
@@ -102,13 +107,25 @@ async function update(){
     reply="";
     await send();
     await sleep(1500);
-    $("s").textContent="Verze 2. Odesláno "+new Date().toLocaleTimeString("cs")+". Odpověď panelu: "+(reply||"žádná");
+    $("s").textContent="Verze 3. Odesláno "+new Date().toLocaleTimeString("cs")+". Odpověď panelu: "+(reply||"žádná");
   }catch(e){$("s").textContent="Chyba: "+e.message;}
   setTimeout(update,60000);
 }
 const awake=()=>navigator.wakeLock?.request("screen").catch(()=>{});
 document.addEventListener("visibilitychange",()=>{if(device&&!document.hidden)awake();});
 
+$("wipe").onclick=async()=>{
+  if(!tx||!device.gatt.connected){$("s").textContent="Nejdřív připojte panel.";return;}
+  if(!confirm("Smazat všechen uložený obsah a nastavení panelu?"))return;
+  try{
+    await write([4,0,3,128]);
+    await sleep(2000);
+    await write([5,0,4,1,1]);
+    await sleep(300);
+    await send();
+    $("s").textContent="Paměť smazána, cena odeslána znovu.";
+  }catch(e){$("s").textContent="Chyba: "+e.message;}
+};
 $("go").onclick=async()=>{
   if(!navigator.bluetooth){$("s").textContent="Otevřete stránku v Chromu přes https.";return;}
   if(!$("key").value.trim()){$("s").textContent="Nejdřív vložte API klíč.";return;}
