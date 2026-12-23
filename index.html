@@ -64,7 +64,7 @@ function png(){
   return [137,80,78,71,13,10,26,10,...chunk("IHDR",[...be(64),...be(16),8,2,0,0,0]),...chunk("IDAT",z),...chunk("IEND",[])];
 }
 
-let device,tx;
+let device,tx,reply="";
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function write(bytes){
   for(let i=0;i<bytes.length;i+=180){
@@ -76,6 +76,9 @@ async function connect(){
   const svc=await server.getPrimaryService(0x00fa);
   tx=await svc.getCharacteristic(0xfa02);
   const rx=await svc.getCharacteristic(0xfa03);
+  rx.addEventListener("characteristicvaluechanged",e=>{
+    reply=Array.from(new Uint8Array(e.target.value.buffer),b=>b.toString(16).padStart(2,"0")).join(" ");
+  });
   await rx.startNotifications();
   const t=new Date();
   await write([8,0,1,128,t.getHours(),t.getMinutes(),t.getSeconds(),0]);
@@ -85,7 +88,7 @@ async function connect(){
 }
 async function send(){
   const p=png();
-  const frame=[2,0,0,...le(p.length,4),...le(crc32(p),4),0,0x65,...p];
+  const frame=[2,0,0,...le(p.length,4),...le(crc32(p),4),0,0,...p];
   await write([...le(frame.length+2,2),...frame]);
 }
 async function update(){
@@ -96,8 +99,10 @@ async function update(){
     const q=await r.json();
     if(!q.c) throw new Error("Finnhub nevrátil cenu");
     draw(q.c,q.dp||0);
+    reply="";
     await send();
-    $("s").textContent="Odesláno "+new Date().toLocaleTimeString("cs");
+    await sleep(1500);
+    $("s").textContent="Verze 2. Odesláno "+new Date().toLocaleTimeString("cs")+". Odpověď panelu: "+(reply||"žádná");
   }catch(e){$("s").textContent="Chyba: "+e.message;}
   setTimeout(update,60000);
 }
