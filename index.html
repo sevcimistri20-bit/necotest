@@ -65,7 +65,7 @@ function png(){
   return [137,80,78,71,13,10,26,10,...chunk("IHDR",[...be(64),...be(16),8,2,0,0,0]),...chunk("IDAT",z),...chunk("IEND",[])];
 }
 
-let device,tx,reply="";
+let device,tx,reply="",last="";
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function write(bytes){
   for(let i=0;i<bytes.length;i+=180){
@@ -78,7 +78,7 @@ async function connect(){
   tx=await svc.getCharacteristic(0xfa02);
   const rx=await svc.getCharacteristic(0xfa03);
   rx.addEventListener("characteristicvaluechanged",e=>{
-    reply=Array.from(new Uint8Array(e.target.value.buffer),b=>b.toString(16).padStart(2,"0")).join(" ");
+    reply+=(reply?" | ":"")+Array.from(new Uint8Array(e.target.value.buffer),b=>b.toString(16).padStart(2,"0")).join(" ");
   });
   await rx.startNotifications();
   const t=new Date();
@@ -88,13 +88,18 @@ async function connect(){
   await sleep(300);
   await write([5,0,7,1,1]);   // zapnout obrazovku
   await sleep(300);
-  await write([5,0,4,1,1]);   // obrázkový (DIY) režim
+  await write([5,0,4,1,0]);   // vypnout DIY režim
+  await sleep(1000);
+  await write([5,0,4,128,80]); // jas 80 %
   await sleep(300);
+  last="";
 }
 async function send(){
   const p=png();
-  const frame=[2,0,0,...le(p.length,4),...le(crc32(p),4),0,0,...p];
+  const frame=[2,0,0,...le(p.length,4),...le(crc32(p),4),0,1,...p]; // uložit do slotu 1
   await write([...le(frame.length+2,2),...frame]);
+  await sleep(1500);
+  await write([7,0,8,128,1,0,1]); // zobrazit slot 1
 }
 async function update(){
   try{
@@ -104,10 +109,14 @@ async function update(){
     const q=await r.json();
     if(!q.c) throw new Error("Finnhub nevrátil cenu");
     draw(q.c,q.dp||0);
-    reply="";
-    await send();
-    await sleep(1500);
-    $("s").textContent="Verze 3. Odesláno "+new Date().toLocaleTimeString("cs")+". Odpověď panelu: "+(reply||"žádná");
+    const now=$("c").toDataURL();
+    if(now!==last){
+      reply="";
+      await send();
+      await sleep(1500);
+      last=now;
+    }
+    $("s").textContent="Verze 4. Zkontrolováno "+new Date().toLocaleTimeString("cs")+". Odpověď panelu: "+(reply||"žádná");
   }catch(e){$("s").textContent="Chyba: "+e.message;}
   setTimeout(update,60000);
 }
@@ -120,8 +129,8 @@ $("wipe").onclick=async()=>{
   try{
     await write([4,0,3,128]);
     await sleep(2000);
-    await write([5,0,4,1,1]);
-    await sleep(300);
+    await write([5,0,4,1,0]);
+    await sleep(1000);
     await send();
     $("s").textContent="Paměť smazána, cena odeslána znovu.";
   }catch(e){$("s").textContent="Chyba: "+e.message;}
