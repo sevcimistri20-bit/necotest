@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="cs"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Berkshire na panelu</title>
+<style>
+body{font:16px sans-serif;background:#111;color:#eee;padding:16px}
+input,button{font-size:18px;padding:10px;width:100%;box-sizing:border-box;margin:6px 0}
+canvas{width:100%;image-rendering:pixelated;border:1px solid #444}
+</style>
+<h2>Berkshire na panelu</h2>
+<input id="url" placeholder="Adresa Workeru">
+<button id="go">Připojit panel</button>
+<label><input type="checkbox" id="save" style="width:auto"> Ukládat do paměti (jen když se panel nemění)</label>
+<canvas id="c" width="64" height="16"></canvas>
+<p id="s">Nepřipojeno</p>
+<details><summary>Nastavení</summary>
+<p>Sekund na obrazovku <input id="sec" type="number" min="2" max="60" value="3"></p>
+<p><label><input type="checkbox" id="chart_on" checked style="width:auto"> Grafy</label>
+<label><input type="checkbox" id="clock_on" checked style="width:auto"> Hodiny</label>
+<label><input type="checkbox" id="weather_on" checked style="width:auto"> Počasí Prosenice</label></p>
+<p>Jas ve dne (%) <input id="day" type="number" min="5" max="100" value="80">
+Jas v noci (%) <input id="night" type="number" min="1" max="100" value="15">
+Noc od (hodina) <input id="from" type="number" min="0" max="23" value="22">
+Noc do (hodina) <input id="to" type="number" min="0" max="23" value="7"></p>
+<p>Tituly</p><div id="list"></div></details>
+<script>
+const $=id=>document.getElementById(id);
+const SMALL={0:"75557",1:"26227",2:"71747",3:"71717",4:"55711",5:"74717",6:"74757",7:"71111",8:"75757",9:"75717",".":"00002","+":"02720","-":"00700","%":"51245",A:"25755",B:"65656",C:"34443",D:"65556",E:"74647",F:"74644",G:"34553",H:"55755",I:"72227",J:"11152",K:"55655",L:"44447",M:"57755",N:"65555",O:"25552",P:"65644",Q:"25573",R:"65655",S:"34216",T:"72222",U:"55557",V:"55552",W:"55775",X:"55255",Y:"55222",Z:"71247"," ":"00000"};
+const BIG={":":"00040000040000","°":"06090906000000","A":"0E11111F111111","B":"1E11111E11111E","C":"0E11101010110E","D":"1E11111111111E","E":"1F10101E10101F","F":"1F10101E101010","G":"0E11101713110F","H":"1111111F111111","I":"0E04040404040E","J":"0702020202120C","K":"11121418141211","L":"1010101010101F","M":"111B1515111111","N":"11111915131111","O":"0E11111111110E","P":"1E11111E101010","Q":"0E11111115120D","R":"1E11111E141211","S":"0F10100E01011E","T":"1F040404040404","U":"1111111111110E","V":"11111111110A04","W":"1111111515150A","X":"11110A040A1111","Y":"11110A04040404","Z":"1F01020408101F","+":"0004041F040400","-":"0000001F000000","%":"18190204081303","€":"07081E081E0807",0:"0E11131519110E",1:"040C040404040E",2:"0E11010204081F",3:"1F02040201110E",4:"02060A121F0202",5:"1F101E0101110E",6:"0608101E11110E",7:"1F010204080808",8:"0E11110E11110E",9:"0E11110F01020C",$:"040F140E051E04",".":"00000000000C0C"};
+const ctx=$("c").getContext("2d");
+try{$("url").value=localStorage.url_w||""}catch(e){}
+// symbol, popisek na panelu
+const LIST=[["BRK-B","BRK.B"],["SXR8.DE","SP500"],["VXUS.DE","VXUS"],["CSG.AS","CSG"],["GOOG","GOOG"],["NVDA","NVDA"],["META","META"],["UBI.PA","UBI"],["MSFT","MSFT"],["NFLX","NFLX"],["ADBE","ADBE"],["LYP6.DE","STOXX"],["SONY","SONY"],["ANET","ANET"],["PANW","PANW"],["SPYL.DE","SPYL"],["PRAE.DE","PRAE"],["SES","SES"]];
+let idx=0,cache={},cacheAt=0,queue=[],bright=-1,temp=null,tempAt=0;
+let cfg={off:[]};
+try{cfg=JSON.parse(localStorage.cfg_panel)||cfg}catch(e){}
+const IDS=["sec","day","night","from","to"], BOXES=["chart_on","clock_on","weather_on"];
+for(const [sym,name] of LIST){
+  const l=document.createElement("label");l.style.display="block";
+  const c=document.createElement("input");c.type="checkbox";c.style.width="auto";c.value=sym;c.checked=!cfg.off.includes(sym);
+  c.onchange=()=>{cfg.off=cfg.off.filter(x=>x!==sym);if(!c.checked)cfg.off.push(sym);store();};
+  l.append(c," "+name+" ("+sym+")");$("list").append(l);
+}
+function store(){
+  for(const i of IDS) cfg[i]=$(i).value;
+  for(const i of BOXES) cfg[i]=$(i).checked;
+  try{localStorage.cfg_panel=JSON.stringify(cfg)}catch(e){}
+}
+for(const i of IDS){if(cfg[i]!==undefined)$(i).value=cfg[i];$(i).onchange=store;}
+for(const i of BOXES){if(cfg[i]!==undefined)$(i).checked=cfg[i];$(i).onchange=store;}
+
+function text(x,y,str,font,w,color){
+  ctx.fillStyle=color;
+  const step=w==3?1:2;
+  for(const ch of str){
+    const g=font[ch];
+    for(let r=0;r<g.length/step;r++){
+      const bits=parseInt(g.substr(r*step,step),16);
+      for(let i=0;i<w;i++) if(bits>>(w-1-i)&1) ctx.fillRect(x+i,y+r,1,1);
+    }
+    x+=w+1;
+  }
+}
+// velké písmo přes celou výšku panelu
+function big(str,color){
+  ctx.fillStyle="#000";ctx.fillRect(0,0,64,16);
+  const sx=str.length*12-2<=64?2:1, step=6*sx;
+  let x=(64-(str.length*step-sx))>>1;
+  ctx.fillStyle=color;
+  for(const ch of str){
+    for(let r=0;r<7;r++){
+      const bits=parseInt(BIG[ch].substr(r*2,2),16);
+      for(let i=0;i<5;i++) if(bits>>(4-i)&1) ctx.fillRect(x+i*sx,1+r*2,sx,2);
+    }
+    x+=step;
+  }
+}
+function chart(h,base,change){
+  ctx.fillStyle="#000";ctx.fillRect(0,0,64,16);
+  const min=Math.min(...h,base),max=Math.max(...h,base);
+  const Y=v=>max===min?8:Math.round(15-(v-min)/(max-min)*15);
+  ctx.fillStyle="#666";
+  for(let x=0;x<64;x+=3) ctx.fillRect(x,Y(base),1,1);
+  ctx.fillStyle=change>=0?"#0f0":"#f00";
+  let last=Y(h[0]);
+  for(let x=0;x<64;x++){
+    const y=Y(h[Math.round(x*(h.length-1)/63)]);
+    ctx.fillRect(x,Math.min(y,last),1,Math.abs(y-last)+1);
+    last=y;
+  }
+}
+function draw([name,price,change,cur,h,base],ph){
+  if(ph===3) chart(h,base,change);
+  else if(ph===0) big(name,"#ff8c00");
+  else if(ph===1) big((cur==="EUR"?"€":"$")+price.toFixed(2),"#fff");
+  else big((change>=0?"+":"")+change.toFixed(2)+"%",change>=0?"#0f0":"#f00");
+}
+
+function crc32(a){
+  let c=~0;
+  for(const b of a){c^=b;for(let k=0;k<8;k++)c=c>>>1^(0xEDB88320&-(c&1));}
+  return ~c>>>0;
+}
+const le=(n,len)=>Array.from({length:len},(_,i)=>n>>>8*i&255);
+const be=n=>le(n,4).reverse();
+// komprimované RGB PNG
+async function png(){
+  const d=ctx.getImageData(0,0,64,16).data, raw=[];
+  for(let y=0;y<16;y++){
+    raw.push(0);
+    for(let x=0;x<64;x++){const i=(y*64+x)*4;raw.push(d[i],d[i+1],d[i+2]);}
+  }
+  const z=Array.from(new Uint8Array(await new Response(new Blob([new Uint8Array(raw)]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer()));
+  const chunk=(type,data)=>{
+    const body=[...type].map(c=>c.charCodeAt(0)).concat(data);
+    return [...be(data.length),...body,...be(crc32(body))];
+  };
+  return [137,80,78,71,13,10,26,10,...chunk("IHDR",[...be(64),...be(16),8,2,0,0,0]),...chunk("IDAT",z),...chunk("IEND",[])];
+}
+
+let device,tx,reply="",last="";
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function write(bytes){
+  for(let i=0;i<bytes.length;i+=180){
+    await tx.writeValueWithResponse(new Uint8Array(bytes.slice(i,i+180)));
+  }
+}
+async function connect(){
+  const server=await device.gatt.connect();
+  const svc=await server.getPrimaryService(0x00fa);
+  tx=await svc.getCharacteristic(0xfa02);
+  const rx=await svc.getCharacteristic(0xfa03);
+  rx.addEventListener("characteristicvaluechanged",e=>{
+    reply+=(reply?" | ":"")+Array.from(new Uint8Array(e.target.value.buffer),b=>b.toString(16).padStart(2,"0")).join(" ");
+  });
+  await rx.startNotifications();
+  const t=new Date();
+  await write([8,0,1,128,t.getHours(),t.getMinutes(),t.getSeconds(),0]);
+  await sleep(300);
+  await write([4,0,5,128]);
+  await sleep(300);
+  await write([5,0,7,1,1]);   // zapnout obrazovku
+  await sleep(300);
+  await write([5,0,4,1,0]);   // vypnout DIY režim
+  await sleep(1000);
+  bright=-1;
+}
+async function send(){
+  const p=await png();
+  const frame=[2,0,0,...le(p.length,4),...le(crc32(p),4),0,$("save").checked?1:0,...p];
+  await write([5,0,4,1,0]);
+  await sleep(500);
+  await write([...le(frame.length+2,2),...frame]);
+  if($("save").checked){await sleep(1500);await write([7,0,8,128,1,0,1]);}
+}
+async function setBrightness(){
+  const h=new Date().getHours(), a=+$("from").value, b=+$("to").value;
+  const night=a<=b?(h>=a&&h<b):(h>=a||h<b);
+  const v=Math.min(100,Math.max(1,+$(night?"night":"day").value||80));
+  if(v!==bright){await write([5,0,4,128,v]);await sleep(300);bright=v;}
+}
+async function weather(){
+  if(Date.now()-tempAt>600000){
+    try{
+      const r=await fetch("https://api.open-meteo.com/v1/forecast?latitude=49.483&longitude=17.488&current=temperature_2m");
+      temp=Math.round((await r.json()).current.temperature_2m);tempAt=Date.now();
+    }catch(e){temp=null;}
+  }
+  return temp;
+}
+// naplní frontu obrazovek: jeden titul, nebo na konci kola hodiny a počasí
+async function fill(){
+  const sel=LIST.filter(x=>!cfg.off.includes(x[0]));
+  if(idx>=sel.length){
+    idx=0;
+    if($("clock_on").checked) queue.push(["hodiny",()=>big(new Date().toLocaleTimeString("cs",{hour:"2-digit",minute:"2-digit"}),"#0cf")]);
+    if($("weather_on").checked){
+      const t=await weather();
+      if(t!==null) queue.push(["počasí",()=>big(t+"°C",t>0?"#ff0":"#8cf")]);
+    }
+    if(queue.length) return;
+  }
+  if(!sel.length) throw new Error("Vyberte aspoň jeden titul, hodiny nebo počasí");
+  if(Date.now()-cacheAt>60000){
+    const r=await fetch($("url").value.trim());
+    if(!r.ok) throw new Error("Worker: chyba "+r.status);
+    cache=await r.json();cacheAt=Date.now();
+  }
+  const [sym,name]=sel[idx++], q=cache[sym];
+  if(!q||!q.p) return;
+  const data=[name,q.p,q.d,q.c,q.h,q.b];
+  const n=$("chart_on").checked&&q.h?.length>1?4:3;
+  for(let ph=0;ph<n;ph++) queue.push([name,()=>draw(data,ph)]);
+}
+async function update(){
+  let wait=(Math.max(2,+$("sec").value||3))*1000-1000;
+  try{
+    if(!device.gatt.connected) await connect();
+    await setBrightness();
+    if(!queue.length) await fill();
+    const item=queue.shift();
+    if(item){
+      item[1]();
+      reply="";
+      await send();
+      await sleep(500);
+      $("s").textContent="Verze 9. "+item[0]+" odesláno "+new Date().toLocaleTimeString("cs")+". Odpověď panelu: "+(reply||"žádná");
+    }else wait=100;
+  }catch(e){$("s").textContent="Chyba: "+e.message;wait=5000;}
+  setTimeout(update,wait);
+}
+const awake=()=>navigator.wakeLock?.request("screen").catch(()=>{});
+document.addEventListener("visibilitychange",()=>{if(device&&!document.hidden)awake();});
+
+$("go").onclick=async()=>{
+  if(!navigator.bluetooth){$("s").textContent="Otevřete stránku v Chromu přes https.";return;}
+  if(!$("url").value.trim()){$("s").textContent="Vložte adresu Workeru.";return;}
+  try{localStorage.url_w=$("url").value.trim()}catch(e){}
+  try{
+    device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"LED_BLE_"}],optionalServices:[0x00fa]});
+  }catch(e){$("s").textContent="Panel nevybrán: "+e.message;return;}
+  $("go").disabled=true;
+  awake();
+  update();
+};
+</script>
+</html>
