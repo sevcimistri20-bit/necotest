@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="cs"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Berkshire na panelu</title>
+<style>
+body{font:16px sans-serif;background:#111;color:#eee;padding:16px}
+input,button{font-size:18px;padding:10px;width:100%;box-sizing:border-box;margin:6px 0}
+canvas{width:100%;image-rendering:pixelated;border:1px solid #444}
+</style>
+<h2>Berkshire na panelu</h2>
+<input id="url" placeholder="Adresa Workeru (pro evropské tituly)">
+<input id="key" placeholder="API klíč z finnhub.io (jen bez Workeru)">
+<button id="go">Připojit panel</button>
+<label><input type="checkbox" id="save" style="width:auto"> Ukládat do paměti (jen když se panel nemění)</label>
+<canvas id="c" width="64" height="16"></canvas>
+<p id="s">Nepřipojeno</p>
+<script>
+const $=id=>document.getElementById(id);
+const SMALL={0:"75557",1:"26227",2:"71747",3:"71717",4:"55711",5:"74717",6:"74757",7:"71111",8:"75757",9:"75717",".":"00002","+":"02720","-":"00700","%":"51245",A:"25755",B:"65656",C:"34443",D:"65556",E:"74647",F:"74644",G:"34553",H:"55755",I:"72227",J:"11152",K:"55655",L:"44447",M:"57755",N:"65555",O:"25552",P:"65644",Q:"25573",R:"65655",S:"34216",T:"72222",U:"55557",V:"55552",W:"55775",X:"55255",Y:"55222",Z:"71247"," ":"00000"};
+const BIG={"€":"07081E081E0807",0:"0E11131519110E",1:"040C040404040E",2:"0E11010204081F",3:"1F02040201110E",4:"02060A121F0202",5:"1F101E0101110E",6:"0608101E11110E",7:"1F010204080808",8:"0E11110E11110E",9:"0E11110F01020C",$:"040F140E051E04",".":"00000000000C0C"};
+const ctx=$("c").getContext("2d");
+try{$("key").value=localStorage.key_fh||"";$("url").value=localStorage.url_w||""}catch(e){}
+// symbol, popisek na panelu
+const LIST=[["BRK-B","BRK.B"],["SXR8.DE","SP500"],["VXUS.DE","FTSE XUS"],["CSG.AS","CSG"],["GOOG","GOOG"],["NVDA","NVDA"],["META","META"],["UBI.PA","UBI"],["MSFT","MSFT"],["NFLX","NFLX"],["ADBE","ADBE"],["LYP6.DE","STX600"],["SONY","SONY"],["ANET","ANET"],["PANW","PANW"],["SPYL.DE","SPYL"],["PRAE.DE","PRIME EU"],["SES","SES"]];
+let idx=0,cache={},cacheAt=0;
+
+function text(x,y,str,font,w,color){
+  ctx.fillStyle=color;
+  const step=w==3?1:2;
+  for(const ch of str){
+    const g=font[ch];
+    for(let r=0;r<g.length/step;r++){
+      const bits=parseInt(g.substr(r*step,step),16);
+      for(let i=0;i<w;i++) if(bits>>(w-1-i)&1) ctx.fillRect(x+i,y+r,1,1);
+    }
+    x+=w+1;
+  }
+}
+function draw(name,price,change,cur){
+  ctx.fillStyle="#000";ctx.fillRect(0,0,64,16);
+  const pct=(change>=0?"+":"")+change.toFixed(2)+"%";
+  text(1,1,name,SMALL,3,"#ff8c00");
+  text(64-pct.length*4,1,pct,SMALL,3,change>=0?"#0f0":"#f00");
+  const v=(cur==="EUR"?"€":"$")+price.toFixed(2);
+  text((65-v.length*6)>>1,8,v,BIG,5,"#fff");
+}
+
+function crc32(a){
+  let c=~0;
+  for(const b of a){c^=b;for(let k=0;k<8;k++)c=c>>>1^(0xEDB88320&-(c&1));}
+  return ~c>>>0;
+}
+const le=(n,len)=>Array.from({length:len},(_,i)=>n>>>8*i&255);
+const be=n=>le(n,4).reverse();
+// komprimované RGB PNG
+async function png(){
+  const d=ctx.getImageData(0,0,64,16).data, raw=[];
+  for(let y=0;y<16;y++){
+    raw.push(0);
+    for(let x=0;x<64;x++){const i=(y*64+x)*4;raw.push(d[i],d[i+1],d[i+2]);}
+  }
+  const z=Array.from(new Uint8Array(await new Response(new Blob([new Uint8Array(raw)]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer()));
+  const chunk=(type,data)=>{
+    const body=[...type].map(c=>c.charCodeAt(0)).concat(data);
+    return [...be(data.length),...body,...be(crc32(body))];
+  };
+  return [137,80,78,71,13,10,26,10,...chunk("IHDR",[...be(64),...be(16),8,2,0,0,0]),...chunk("IDAT",z),...chunk("IEND",[])];
+}
+
+let device,tx,reply="",last="";
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function write(bytes){
+  for(let i=0;i<bytes.length;i+=180){
+    await tx.writeValueWithResponse(new Uint8Array(bytes.slice(i,i+180)));
+  }
+}
+async function connect(){
+  const server=await device.gatt.connect();
+  const svc=await server.getPrimaryService(0x00fa);
+  tx=await svc.getCharacteristic(0xfa02);
+  const rx=await svc.getCharacteristic(0xfa03);
+  rx.addEventListener("characteristicvaluechanged",e=>{
+    reply+=(reply?" | ":"")+Array.from(new Uint8Array(e.target.value.buffer),b=>b.toString(16).padStart(2,"0")).join(" ");
+  });
+  await rx.startNotifications();
+  const t=new Date();
+  await write([8,0,1,128,t.getHours(),t.getMinutes(),t.getSeconds(),0]);
+  await sleep(300);
+  await write([4,0,5,128]);
+  await sleep(300);
+  await write([5,0,7,1,1]);   // zapnout obrazovku
+  await sleep(300);
+  await write([5,0,4,1,0]);   // vypnout DIY režim
+  await sleep(1000);
+  await write([5,0,4,128,80]); // jas 80 %
+  await sleep(300);
+  last="";
+}
+async function send(){
+  const p=await png();
+  const frame=[2,0,0,...le(p.length,4),...le(crc32(p),4),0,$("save").checked?1:0,...p];
+  await write([5,0,4,1,0]);
+  await sleep(500);
+  await write([...le(frame.length+2,2),...frame]);
+  if($("save").checked){await sleep(1500);await write([7,0,8,128,1,0,1]);}
+}
+async function quote(){
+  const url=$("url").value.trim(), key=$("key").value.trim();
+  if(url){
+    if(Date.now()-cacheAt>60000){
+      const r=await fetch(url);
+      if(!r.ok) throw new Error("Worker: chyba "+r.status);
+      cache=await r.json();cacheAt=Date.now();
+    }
+    for(let n=0;n<LIST.length;n++){
+      const [sym,name]=LIST[idx++%LIST.length], q=cache[sym];
+      if(q&&q.p) return [name,q.p,q.d,q.c];
+    }
+    throw new Error("Worker nevrátil žádnou cenu");
+  }
+  const us=LIST.filter(x=>x[0]==="BRK-B"||!x[0].includes("."));
+  const [sym,name]=us[idx++%us.length];
+  const r=await fetch("https://finnhub.io/api/v1/quote?symbol="+sym.replace("-",".")+"&token="+encodeURIComponent(key));
+  if(!r.ok) throw new Error("Finnhub: chyba "+r.status);
+  const q=await r.json();
+  if(!q.c) throw new Error("Finnhub nevrátil cenu pro "+name);
+  return [name,q.c,q.dp||0,"USD"];
+}
+async function update(){
+  try{
+    if(!device.gatt.connected) await connect();
+    const q=await quote();
+    draw(...q);
+    reply="";
+    await send();
+    await sleep(500);
+    $("s").textContent="Verze 6. "+q[0]+" odesláno "+new Date().toLocaleTimeString("cs")+". Odpověď panelu: "+(reply||"žádná");
+  }catch(e){$("s").textContent="Chyba: "+e.message;}
+  setTimeout(update,10000);
+}
+const awake=()=>navigator.wakeLock?.request("screen").catch(()=>{});
+document.addEventListener("visibilitychange",()=>{if(device&&!document.hidden)awake();});
+
+$("go").onclick=async()=>{
+  if(!navigator.bluetooth){$("s").textContent="Otevřete stránku v Chromu přes https.";return;}
+  if(!$("key").value.trim()&&!$("url").value.trim()){$("s").textContent="Vložte adresu Workeru nebo API klíč.";return;}
+  try{localStorage.key_fh=$("key").value.trim();localStorage.url_w=$("url").value.trim()}catch(e){}
+  try{
+    device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:"LED_BLE_"}],optionalServices:[0x00fa]});
+  }catch(e){$("s").textContent="Panel nevybrán: "+e.message;return;}
+  $("go").disabled=true;
+  awake();
+  update();
+};
+</script>
+</html>
